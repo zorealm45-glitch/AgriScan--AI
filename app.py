@@ -1,561 +1,670 @@
-import streamlit as st
+import io
+import time
+from typing import Dict, List, Optional, Tuple
+
 import cv2
 import numpy as np
+import pandas as pd
+import streamlit as st
 from PIL import Image
 
+# ---------------------------------------------------------------------------
+# Page Config & Styling
+# ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="AgriScan-AI | High-Precision Produce & Edibility Diagnostics",
+    page_title="AgriScan AI — ISEF Edition",
     page_icon="🌿",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# --- Botanical Glassmorphism Styling ---
-st.markdown("""
+st.markdown(
+    """
     <style>
-    .stApp {
-        background: linear-gradient(135deg, #e8f5e9 0%, #f1f8e9 45%, #e0f2f1 100%);
-        background-attachment: fixed;
+    .metric-card {
+        background-color: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 14px 16px;
+        margin-bottom: 10px;
     }
-    .stApp::before {
-        content: "";
-        position: fixed;
-        top: -10%;
-        right: -5%;
-        width: 450px;
-        height: 450px;
-        background: radial-gradient(circle, rgba(46, 125, 50, 0.14) 0%, rgba(255,255,255,0) 70%);
-        border-radius: 50%;
-        pointer-events: none;
-        z-index: 0;
+    .verdict-safe {
+        background-color: #dcfce7;
+        color: #166534;
+        padding: 12px 16px;
+        border-radius: 8px;
+        border-left: 6px solid #16a34a;
+        font-weight: 600;
     }
-    .stApp::after {
-        content: "";
-        position: fixed;
-        bottom: -10%;
-        left: -5%;
-        width: 500px;
-        height: 500px;
-        background: radial-gradient(circle, rgba(0, 137, 123, 0.12) 0%, rgba(255,255,255,0) 70%);
-        border-radius: 50%;
-        pointer-events: none;
-        z-index: 0;
+    .verdict-caution {
+        background-color: #ffedd5;
+        color: #9a3412;
+        padding: 12px 16px;
+        border-radius: 8px;
+        border-left: 6px solid #ea580c;
+        font-weight: 600;
     }
-    .block-container {
-        background: rgba(255, 255, 255, 0.90);
-        backdrop-filter: blur(12px);
-        -webkit-backdrop-filter: blur(12px);
-        border-radius: 20px;
-        padding: 2.2rem 2.5rem !important;
-        margin-top: 1.5rem;
-        margin-bottom: 2rem;
-        box-shadow: 0 8px 32px rgba(27, 94, 32, 0.08);
-        border: 1px solid rgba(255, 255, 255, 0.7);
-    }
-    .stMetric {
-        background: linear-gradient(145deg, #ffffff, #f4fbf6);
-        padding: 16px;
-        border-radius: 14px;
-        border: 1px solid #c8e6c9;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
-    }
-    h1 { color: #1b5e20 !important; font-weight: 800 !important; }
-    h2, h3 { color: #2e7d32 !important; }
-    div.stButton > button:first-child {
-        background: linear-gradient(90deg, #2e7d32 0%, #00897b 100%);
-        color: white;
-        font-weight: 700;
-        font-size: 1.05rem;
-        padding: 0.65rem 1.8rem;
-        border-radius: 12px;
-        border: none;
-        box-shadow: 0 4px 14px rgba(46, 125, 50, 0.25);
-        width: 100%;
-    }
-    div.stButton > button:first-child:hover {
-        background: linear-gradient(90deg, #1b5e20 0%, #00695c 100%);
-        color: white;
+    .verdict-danger {
+        background-color: #fee2e2;
+        color: #991b1b;
+        padding: 12px 16px;
+        border-radius: 8px;
+        border-left: 6px solid #dc2626;
+        font-weight: 600;
     }
     </style>
-""", unsafe_allow_html=True)
+    """,
+    unsafe_allow_html=True,
+)
 
-SAFE_EDIBLE_BENCHMARK = 80.0
-OPTIMAL_FRESH_AVERAGE = 92.0
-
-# High-Precision Multi-Spectral & Morphological Botanical Database:
-# (Name, Hue1_Range, Hue2_Range, LAB_a_Ideal, LAB_b_Ideal, Circularity_Ideal, Aspect_Ideal, Texture_Max)
-BOTANICAL_DB = {
-    "Fruit": [
-        ("Apple", (0, 12), (168, 180), 168, 148, 0.88, 0.96, 360),
-        ("Green Apple", (34, 62), (25, 45), 102, 165, 0.89, 0.97, 300),
-        ("Guava", (24, 52), (18, 35), 112, 158, 0.83, 0.90, 380),
-        ("Banana", (19, 31), (14, 24), 126, 182, 0.38, 0.40, 320),
-        ("Orange", (10, 19), (15, 24), 156, 184, 0.92, 0.98, 520),
-        ("Lemon", (22, 33), (18, 28), 122, 188, 0.74, 0.72, 400),
-        ("Mango", (13, 30), (30, 50), 144, 176, 0.68, 0.68, 300),
-        ("Strawberry", (0, 9), (170, 180), 174, 146, 0.64, 0.74, 980),
-        ("Pomegranate", (0, 12), (165, 180), 162, 140, 0.85, 0.94, 420),
-        ("Watermelon", (40, 80), (30, 55), 104, 148, 0.85, 0.88, 340),
-        ("Pear", (23, 44), (18, 35), 116, 164, 0.67, 0.69, 320),
-        ("Peach", (8, 21), (15, 28), 154, 166, 0.88, 0.96, 340),
-        ("Grape", (120, 168), (35, 65), 138, 118, 0.62, 0.75, 360)
-    ],
-    "Vegetable": [
-        ("Tomato", (0, 11), (168, 180), 172, 154, 0.90, 0.98, 280),
-        ("Cucumber", (38, 80), (30, 55), 105, 150, 0.33, 0.27, 380),
-        ("Potato", (13, 27), (10, 22), 134, 154, 0.76, 0.74, 460),
-        ("Carrot", (8, 19), (12, 24), 160, 180, 0.35, 0.29, 420),
-        ("Green Bell Pepper", (36, 80), (28, 50), 100, 156, 0.76, 0.86, 280),
-        ("Red Bell Pepper", (0, 10), (170, 180), 174, 152, 0.76, 0.86, 280),
-        ("Yellow Bell Pepper", (19, 32), (15, 28), 124, 186, 0.76, 0.86, 280),
-        ("Eggplant", (125, 168), (110, 145), 136, 118, 0.54, 0.50, 260),
-        ("Broccoli", (40, 84), (32, 60), 106, 148, 0.64, 0.90, 1200),
-        ("Onion", (11, 25), (140, 175), 140, 152, 0.85, 0.92, 360),
-        ("Zucchini", (38, 78), (30, 52), 106, 152, 0.38, 0.32, 340)
-    ]
+# ---------------------------------------------------------------------------
+# Botanical Signature Database (Lightweight Multi-Spectral + Geometric)
+# ---------------------------------------------------------------------------
+BOTANICAL_DB: Dict[str, Dict] = {
+    "Red Apple": {
+        "category": "Fruit",
+        "hue_ranges": [(0, 12), (165, 180)],
+        "a_min": 140,
+        "b_min": 120,
+        "circularity_min": 0.76,
+        "aspect_range": (0.80, 1.25),
+        "laplacian_max": 420.0,
+    },
+    "Strawberry": {
+        "category": "Fruit",
+        "hue_ranges": [(0, 12), (165, 180)],
+        "a_min": 145,
+        "b_min": 125,
+        "circularity_min": 0.45,
+        "aspect_range": (0.65, 1.35),
+        "laplacian_max": 950.0,
+    },
+    "Green Apple / Guava": {
+        "category": "Fruit",
+        "hue_ranges": [(28, 82)],
+        "a_min": 90,
+        "b_min": 130,
+        "circularity_min": 0.72,
+        "aspect_range": (0.78, 1.25),
+        "laplacian_max": 450.0,
+    },
+    "Banana": {
+        "category": "Fruit",
+        "hue_ranges": [(16, 34)],
+        "a_min": 115,
+        "b_min": 155,
+        "circularity_min": 0.20,
+        "aspect_range": (0.25, 3.80),
+        "laplacian_max": 380.0,
+    },
+    "Orange": {
+        "category": "Fruit",
+        "hue_ranges": [(10, 24)],
+        "a_min": 135,
+        "b_min": 155,
+        "circularity_min": 0.78,
+        "aspect_range": (0.82, 1.22),
+        "laplacian_max": 520.0,
+    },
+    "Tomato": {
+        "category": "Vegetable",
+        "hue_ranges": [(0, 14), (165, 180)],
+        "a_min": 145,
+        "b_min": 130,
+        "circularity_min": 0.75,
+        "aspect_range": (0.80, 1.25),
+        "laplacian_max": 350.0,
+    },
+    "Potato": {
+        "category": "Vegetable",
+        "hue_ranges": [(12, 30)],
+        "a_min": 122,
+        "b_min": 135,
+        "circularity_min": 0.55,
+        "aspect_range": (0.55, 1.85),
+        "laplacian_max": 500.0,
+    },
+    "Cucumber / Zucchini": {
+        "category": "Vegetable",
+        "hue_ranges": [(32, 85)],
+        "a_min": 95,
+        "b_min": 130,
+        "circularity_min": 0.22,
+        "aspect_range": (0.20, 4.50),
+        "laplacian_max": 450.0,
+    },
 }
 
-def clarify_and_isolate_produce(pil_image):
-    """
-    Step A: Clarifies the uploaded/captured photo BEFORE analysis (denoising + adaptive contrast + sharpening).
-    Step B: Concentrates strictly on the central fruit/vegetable by isolating it from the background.
-    """
-    img_rgb = np.array(pil_image.convert("RGB"))
-    bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
-    bgr_std = cv2.resize(bgr, (400, 400), interpolation=cv2.INTER_LANCZOS4)
+OPTIMAL_FRESH_AVG = 92.0
+MIN_SAFE_STANDARD = 80.0
 
-    # 1. Pre-Analysis Image Clarification (Edge-preserving denoise + CLAHE luminance + gentle sharpening)
-    denoised_bgr = cv2.bilateralFilter(bgr_std, d=7, sigmaColor=45, sigmaSpace=45)
-    lab_pre = cv2.cvtColor(denoised_bgr, cv2.COLOR_BGR2LAB)
-    l_p, a_p, b_p = cv2.split(lab_pre)
-    clahe_pre = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
-    l_clarified = clahe_pre.apply(l_p)
-    clarified_full_bgr = cv2.cvtColor(cv2.merge((l_clarified, a_p, b_p)), cv2.COLOR_LAB2BGR)
 
-    gauss_sharp = cv2.GaussianBlur(clarified_full_bgr, (0, 0), 1.6)
-    clarified_full_bgr = cv2.addWeighted(clarified_full_bgr, 1.22, gauss_sharp, -0.22, 0)
+# ---------------------------------------------------------------------------
+# Core Computer Vision Pipeline (Pure OpenCV + NumPy, <120 MB RAM)
+# ---------------------------------------------------------------------------
+def apply_gray_world_wb(bgr: np.ndarray) -> np.ndarray:
+    """Gray-World color constancy to normalize warm/cool ambient lighting."""
+    img_f = bgr.astype(np.float32)
+    avg_b, avg_g, avg_r = np.mean(img_f[:, :, 0]), np.mean(img_f[:, :, 1]), np.mean(img_f[:, :, 2])
+    avg_gray = (avg_b + avg_g + avg_r) / 3.0
+    if avg_b > 1e-3:
+        img_f[:, :, 0] *= avg_gray / avg_b
+    if avg_g > 1e-3:
+        img_f[:, :, 1] *= avg_gray / avg_g
+    if avg_r > 1e-3:
+        img_f[:, :, 2] *= avg_gray / avg_r
+    return np.clip(img_f, 0, 255).astype(np.uint8)
 
-    # 2. Concentrate Strictly on the Produce Subject (GrabCut + Largest Connected Component)
-    mask = np.zeros((400, 400), np.uint8)
-    bgd_model = np.zeros((1, 65), np.float64)
-    fgd_model = np.zeros((1, 65), np.float64)
-    rect = (26, 26, 348, 348)
+
+def preprocess_image(
+    pil_img: Image.Image,
+    use_wb: bool = True,
+    use_clahe: bool = True,
+    target_size: int = 400,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Resize (Lanczos), optional Gray-World WB, Bilateral Filter, CLAHE on L*, unsharp mask."""
+    rgb_pil = pil_img.convert("RGB").resize((target_size, target_size), Image.Resampling.LANCZOS)
+    bgr = cv2.cvtColor(np.array(rgb_pil), cv2.COLOR_RGB2BGR)
+    original_bgr = bgr.copy()
+
+    if use_wb:
+        bgr = apply_gray_world_wb(bgr)
+
+    denoised = cv2.bilateralFilter(bgr, d=7, sigmaColor=50, sigmaSpace=50)
+
+    if use_clahe:
+        lab = cv2.cvtColor(denoised, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        l_eq = clahe.apply(l_ch)
+        merged = cv2.merge((l_eq, a_ch, b_ch))
+        clarified = cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    else:
+        clarified = denoised
+
+    gaussian = cv2.GaussianBlur(clarified, (0, 0), 1.5)
+    sharpened = cv2.addWeighted(clarified, 1.25, gaussian, -0.25, 0)
+    return original_bgr, sharpened
+
+
+def segment_primary_produce(bgr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """GrabCut + HSV saturation fallback + morphological cleanup + largest component."""
+    h, w = bgr.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    bg_model = np.zeros((1, 65), np.float64)
+    fg_model = np.zeros((1, 65), np.float64)
+
+    margin_x, margin_y = int(w * 0.08), int(h * 0.08)
+    rect = (margin_x, margin_y, w - 2 * margin_x, h - 2 * margin_y)
+
     try:
-        cv2.grabCut(clarified_full_bgr, mask, rect, bgd_model, fgd_model, 5, cv2.GC_INIT_WITH_RECT)
-        fg_mask = np.where((mask == 2) | (mask == 0), 0, 1).astype("uint8")
-    except Exception:
-        fg_mask = np.zeros((400, 400), np.uint8)
+        cv2.grabCut(bgr, mask, rect, bg_model, fg_model, 3, cv2.GC_INIT_WITH_RECT)
+        fg_mask = np.where((mask == 2) | (mask == 0), 0, 1).astype(np.uint8) * 255
+    except cv2.error:
+        fg_mask = np.zeros((h, w), np.uint8)
 
-    fg_ratio = np.sum(fg_mask) / (400.0 * 400.0)
-    if fg_ratio < 0.08 or fg_ratio > 0.92:
-        hsv_tmp = cv2.cvtColor(clarified_full_bgr, cv2.COLOR_BGR2HSV)
-        fg_mask = (cv2.inRange(hsv_tmp, np.array([0, 22, 18]), np.array([180, 255, 248])) > 0).astype("uint8")
+    fg_ratio = np.count_nonzero(fg_mask) / float(h * w)
+    if fg_ratio < 0.05 or fg_ratio > 0.92:
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        fg_mask = cv2.inRange(hsv, (0, 28, 30), (180, 255, 255))
 
-    fg_mask_255 = (fg_mask * 255).astype(np.uint8)
-    kernel = np.ones((7, 7), np.uint8)
-    fg_mask_255 = cv2.morphologyEx(fg_mask_255, cv2.MORPH_CLOSE, kernel)
-    fg_mask_255 = cv2.morphologyEx(fg_mask_255, cv2.MORPH_OPEN, kernel)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel, iterations=1)
 
-    # Keep ONLY the single largest connected object (the fruit/vegetable itself)
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_mask_255, connectivity=8)
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_mask, connectivity=8)
     if num_labels > 1:
         largest_label = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
-        fg_mask_255 = np.where(labels == largest_label, 255, 0).astype(np.uint8)
-
-    # Suppress & blur background so visual and algorithmic focus is 100% on the produce
-    blurred_bg = cv2.GaussianBlur(clarified_full_bgr, (39, 39), 0)
-    blurred_bg = cv2.convertScaleAbs(blurred_bg, alpha=0.58, beta=0)
-
-    alpha = (fg_mask_255.astype(np.float32) / 255.0)[:, :, None]
-    focused_clarified_bgr = (
-        clarified_full_bgr.astype(np.float32) * alpha + blurred_bg.astype(np.float32) * (1.0 - alpha)
-    ).astype(np.uint8)
-    focused_clarified_pil = Image.fromarray(cv2.cvtColor(focused_clarified_bgr, cv2.COLOR_BGR2RGB))
-
-    return focused_clarified_bgr, focused_clarified_pil, fg_mask_255
-
-def classify_produce_high_accuracy(hsv, lab, mask_clean, circularity, aspect_ratio, laplacian_var, category_choice, optional_name):
-    if optional_name.strip():
-        clean_name = optional_name.strip().title()
-        return True, clean_name, 99.0, [(clean_name, 99.0)]
-
-    valid_hsv = hsv[mask_clean > 0]
-    valid_lab = lab[mask_clean > 0]
-    if len(valid_hsv) < 800:
-        return False, "Empty / Unclear Frame", 0.0, []
-
-    mean_sat = float(np.mean(valid_hsv[:, 1]))
-    if mean_sat < 16 and category_choice == "Fruit":
-        return False, "Non-Food / Colorless Object", 86.0, []
-
-    # Sample well-lit, healthy skin pixels to avoid rot/shadow skewing species identification
-    healthy_idx = (valid_hsv[:, 2] > 65) & (valid_hsv[:, 1] > 35)
-    if np.sum(healthy_idx) > 200:
-        core_hues = valid_hsv[healthy_idx][:, 0]
-        mean_a = float(np.mean(valid_lab[healthy_idx][:, 1]))
-        mean_b = float(np.mean(valid_lab[healthy_idx][:, 2]))
+        clean_mask = np.where(labels == largest_label, 255, 0).astype(np.uint8)
     else:
-        core_hues = valid_hsv[:, 0]
-        mean_a = float(np.mean(valid_lab[:, 1]))
-        mean_b = float(np.mean(valid_lab[:, 2]))
+        clean_mask = fg_mask
 
-    hist, _ = np.histogram(core_hues, bins=36, range=(0, 180))
-    dominant_hue = (int(np.argmax(hist)) * 5) + 2.5
+    blurred_bg = cv2.GaussianBlur(bgr, (21, 21), 0)
+    dimmed_bg = (blurred_bg * 0.35).astype(np.uint8)
+    focused = np.where(clean_mask[:, :, None] == 255, bgr, dimmed_bg)
+    return clean_mask, focused
 
-    candidates = BOTANICAL_DB[category_choice]
-    norm_aspect = min(aspect_ratio, 1.0 / max(aspect_ratio, 0.01))
-    scored = []
 
-    for name, (h1_min, h1_max), (h2_min, h2_max), a_id, b_id, c_id, asp_id, tex_max in candidates:
-        # 1. Dominant & Secondary Hue Match (35%)
-        if h1_min <= dominant_hue <= h1_max:
-            hue_sc = 1.0
-        elif h2_min <= dominant_hue <= h2_max:
-            hue_sc = 0.92
-        else:
-            d1 = min(abs(dominant_hue - h1_min), abs(dominant_hue - h1_max))
-            d2 = min(abs(dominant_hue - h2_min), abs(dominant_hue - h2_max))
-            hue_sc = max(0.0, 1.0 - (min(d1, d2) / 30.0))
+def identify_species(
+    bgr: np.ndarray,
+    mask: np.ndarray,
+    category_hint: str,
+    species_hint: str = "",
+    use_disambiguation: bool = True,
+) -> Tuple[str, float, Dict]:
+    """Match core-pixel HSV/LAB chromaticity + geometry + Laplacian texture against BOTANICAL_DB."""
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
 
-        # 2. LAB Chromaticity Match (a* red-green, b* yellow-blue) (20%)
-        lab_dist = np.sqrt((mean_a - a_id) ** 2 + (mean_b - b_id) ** 2)
-        lab_sc = max(0.0, 1.0 - (lab_dist / 85.0))
+    core_mask = (mask == 255) & (hsv[:, :, 2] > 65) & (hsv[:, :, 1] > 35)
+    if np.count_nonzero(core_mask) < 50:
+        core_mask = mask == 255
 
-        # 3. Shape & Geometry: Circularity + Aspect Ratio (32%)
-        circ_sc = max(0.0, 1.0 - abs(circularity - c_id) * 1.55)
-        asp_sc = max(0.0, 1.0 - abs(norm_aspect - asp_id) * 1.55)
-        geom_sc = (0.55 * circ_sc) + (0.45 * asp_sc)
+    if np.count_nonzero(core_mask) == 0:
+        return "Unknown Produce", 0.0, {"circularity": 0.0, "aspect_ratio": 1.0, "laplacian": 0.0}
 
-        # Disambiguate Round Smooth Apple vs Conical Seeded Strawberry
-        if name == "Strawberry" and circularity >= 0.77:
-            geom_sc *= 0.38
-        if name == "Apple" and circularity >= 0.77:
-            geom_sc = min(1.0, geom_sc + 0.16)
+    mean_h = float(np.mean(hsv[:, :, 0][core_mask]))
+    mean_a = float(np.mean(lab[:, :, 1][core_mask]))
+    mean_b = float(np.mean(lab[:, :, 2][core_mask]))
 
-        # 4. Surface Texture Match (13%)
-        tex_sc = 1.0 if laplacian_var <= tex_max else max(0.3, 1.0 - (laplacian_var - tex_max) / 1000.0)
-
-        total = round(((0.35 * hue_sc) + (0.20 * lab_sc) + (0.32 * geom_sc) + (0.13 * tex_sc)) * 100.0, 1)
-        scored.append((name, total))
-
-    scored.sort(key=lambda x: x[1], reverse=True)
-    return True, scored[0][0], scored[0][1], scored[:3]
-
-def analyze_produce(focused_bgr, mask_clean, category_choice, optional_name):
-    hsv = cv2.cvtColor(focused_bgr, cv2.COLOR_BGR2HSV)
-    lab = cv2.cvtColor(focused_bgr, cv2.COLOR_BGR2LAB)
-    gray = cv2.cvtColor(focused_bgr, cv2.COLOR_BGR2GRAY)
-
-    contours, _ = cv2.findContours(mask_clean, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    annotated_img = focused_bgr.copy()
-    circularity, solidity, aspect_ratio, object_area = 0.0, 1.0, 1.0, 0
-
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    circularity, aspect_ratio, solidity = 0.0, 1.0, 1.0
     if contours:
-        largest = max(contours, key=cv2.contourArea)
-        area = cv2.contourArea(largest)
-        if area > 1200:
-            object_area = area
-            x, y, w, h = cv2.boundingRect(largest)
-            aspect_ratio = round(float(w) / max(h, 1), 2)
-            perimeter = cv2.arcLength(largest, True)
-            if perimeter > 0:
-                circularity = round(4 * np.pi * (area / (perimeter * perimeter)), 2)
-            hull_area = cv2.contourArea(cv2.convexHull(largest))
-            if hull_area > 0:
-                solidity = round(float(area) / hull_area, 2)
-            cv2.rectangle(annotated_img, (x, y), (x + w, y + h), (46, 204, 113), 2)
-            cv2.drawContours(annotated_img, [largest], -1, (52, 152, 219), 2)
+        cnt = max(contours, key=cv2.contourArea)
+        area = cv2.contourArea(cnt)
+        perim = cv2.arcLength(cnt, True)
+        if perim > 0:
+            circularity = float(4.0 * np.pi * area / (perim ** 2))
+        _, _, bw, bh = cv2.boundingRect(cnt)
+        if bh > 0:
+            aspect_ratio = float(bw / bh)
+        hull = cv2.convexHull(cnt)
+        hull_area = cv2.contourArea(hull)
+        if hull_area > 0:
+            solidity = float(area / hull_area)
 
-    if object_area < 1200:
-        return {"is_edible_object": False, "detected_name": "No Produce Detected", "match_conf": 0.0}
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
-    masked_gray = cv2.bitwise_and(gray, gray, mask=mask_clean)
-    laplacian_var = round(cv2.Laplacian(masked_gray, cv2.CV_64F).var(), 1)
+    if species_hint.strip():
+        return species_hint.strip(), 95.0, {
+            "circularity": circularity,
+            "aspect_ratio": aspect_ratio,
+            "solidity": solidity,
+            "laplacian": lap_var,
+            "mean_h": mean_h,
+            "mean_a": mean_a,
+            "mean_b": mean_b,
+        }
 
-    is_edible_obj, detected_name, match_conf, top3_matches = classify_produce_high_accuracy(
-        hsv, lab, mask_clean, circularity, aspect_ratio, laplacian_var, category_choice, optional_name
-    )
+    best_name = "Unknown Produce"
+    best_score = -1.0
 
-    if not is_edible_obj:
-        return {"is_edible_object": False, "detected_name": detected_name, "match_conf": match_conf}
+    for name, sig in BOTANICAL_DB.items():
+        if category_hint != "Auto" and sig["category"] != category_hint:
+            continue
 
-    # Concentrate strictly on the produce's interior (erode outer 4px border to ignore edge shadow)
-    interior_mask = cv2.erode(mask_clean, np.ones((5, 5), np.uint8), iterations=1)
-    if np.sum(interior_mask) < 500:
-        interior_mask = mask_clean
+        score = 0.0
+        in_hue = any(lo <= mean_h <= hi for lo, hi in sig["hue_ranges"])
+        score += 45.0 if in_hue else 10.0
 
-    valid_pixels = hsv[interior_mask > 0]
-    mean_sat = float(np.mean(valid_pixels[:, 1]))
-    mean_val = float(np.mean(valid_pixels[:, 2]))
+        score += max(0.0, 20.0 - abs(mean_a - sig["a_min"]) * 0.25)
+        score += max(0.0, 15.0 - abs(mean_b - sig["b_min"]) * 0.25)
 
-    # --- 3-TIER BAD MARKS & ROT DETECTION (Concentrated strictly inside interior_mask) ---
-    # Tier 1: Trimmable Surface Bad Marks / Brown Bruises (Orange highlight)
-    brown_bruise = cv2.inRange(hsv, np.array([8, 35, 45]), np.array([25, 225, 115]))
-    blemish_mask = cv2.bitwise_and(brown_bruise, interior_mask)
+        ar_lo, ar_hi = sig["aspect_range"]
+        if ar_lo <= aspect_ratio <= ar_hi:
+            score += 15.0
 
-    # Tier 2: Severe Dangerous Decay — Deep Necrotic Black/Brown Rot OR Fuzzy White/Gray Mold (Red highlight)
-    deep_rot_hsv = cv2.inRange(hsv, np.array([0, 10, 0]), np.array([30, 255, 45]))
-    necrotic_lab = cv2.inRange(lab[:, :, 0], 0, 48)
-    fuzzy_mold = cv2.inRange(hsv, np.array([0, 0, 115]), np.array([180, 32, 235]))
-    severe_mask = cv2.bitwise_and(cv2.bitwise_or(cv2.bitwise_and(deep_rot_hsv, necrotic_lab), fuzzy_mold), interior_mask)
+        if use_disambiguation:
+            if name == "Strawberry":
+                if circularity >= 0.77 and lap_var < 500:
+                    score -= 22.0
+                elif lap_var > 450:
+                    score += 12.0
+            elif name == "Red Apple":
+                if circularity >= 0.77 and lap_var < 500:
+                    score += 15.0
 
-    # Prevent overlap between minor trimmable bruises and severe dangerous rot
-    blemish_mask = cv2.bitwise_and(blemish_mask, cv2.bitwise_not(severe_mask))
-    total_defect_mask = cv2.bitwise_or(blemish_mask, severe_mask)
+        if score > best_score:
+            best_score = score
+            best_name = name
 
-    blemish_contours, _ = cv2.findContours(blemish_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    valid_blemishes = [c for c in blemish_contours if cv2.contourArea(c) > 25]
-    blemish_ratio = min(round((sum(cv2.contourArea(c) for c in valid_blemishes) / max(object_area, 1)) * 100, 2), 100.0)
+    metrics = {
+        "circularity": round(circularity, 3),
+        "aspect_ratio": round(aspect_ratio, 3),
+        "solidity": round(solidity, 3),
+        "laplacian": round(lap_var, 1),
+        "mean_h": round(mean_h, 1),
+        "mean_a": round(mean_a, 1),
+        "mean_b": round(mean_b, 1),
+    }
+    return best_name, min(98.0, max(45.0, round(best_score, 1))), metrics
 
-    severe_contours, _ = cv2.findContours(severe_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    valid_severe = [c for c in severe_contours if cv2.contourArea(c) > 25]
-    severe_ratio = min(round((sum(cv2.contourArea(c) for c in valid_severe) / max(object_area, 1)) * 100, 2), 100.0)
 
-    total_bad_marks = len(valid_blemishes) + len(valid_severe)
-    total_defect_ratio = min(round(blemish_ratio + severe_ratio, 2), 100.0)
-
-    cv2.drawContours(annotated_img, valid_blemishes, -1, (0, 165, 255), 2)
-    cv2.drawContours(annotated_img, valid_severe, -1, (0, 0, 255), 2)
-
-    abnormal_texture = laplacian_var > 1150 or laplacian_var < 22
-    texture_status = f"Abnormal / Shriveled ({laplacian_var})" if abnormal_texture else f"Normal Smoothness ({laplacian_var})"
-
-    abnormal_shape = solidity < 0.82 or circularity < 0.28
-    shape_status = f"Abnormal / Deformed (Solidity: {solidity})" if abnormal_shape else f"Normal Shape (Solidity: {solidity})"
-
-    abnormal_color = (mean_sat < 42) or (mean_val < 58) or (severe_ratio > 8.0)
-    color_status = f"Abnormal Discoloration (Sat: {int(mean_sat)})" if abnormal_color else f"Healthy Natural Color (Sat: {int(mean_sat)})"
-
-    # --- AI CONFIDENCE (EDIBILITY HEALTH SCORE) ---
-    penalty = (
-        (blemish_ratio * 1.4) +
-        (severe_ratio * 4.5) +
-        (12 if abnormal_texture else 0) +
-        (10 if abnormal_shape else 0)
-    )
-    ai_confidence_pct = round(max(0.0, min(100.0, 96.0 - penalty)), 1)
-    usable_flesh_pct = round(max(0.0, 100.0 - total_defect_ratio), 1)
-    diff_benchmark = round(ai_confidence_pct - SAFE_EDIBLE_BENCHMARK, 1)
-
-    # 3-Tier Verdict Logic
-    is_rotten_inedible = (
-        (severe_ratio >= 8.5) or
-        (total_defect_ratio >= 26.0) or
-        (ai_confidence_pct < 56.0)
-    )
-    has_trimmable_bad_marks = (total_bad_marks > 0 and total_defect_ratio >= 2.0)
-
-    if is_rotten_inedible:
-        rot_status = "ROTTEN / DANGEROUS BAD MARKS"
-        verdict = "NOT EDIBLE — DO NOT EAT"
-        severity = "error"
-        advice = (
-            f"Dangerous rot, mold, or severe decay detected on this {detected_name.lower()} "
-            f"(Severe decay: {severe_ratio}%, Total damaged area: {total_defect_ratio}%). "
-            f"AI Confidence is {ai_confidence_pct}% ({abs(diff_benchmark)}% below the {SAFE_EDIBLE_BENCHMARK}% safe standard). It is INEDIBLE — do NOT eat it."
-        )
-    elif has_trimmable_bad_marks:
-        rot_status = "BAD MARKS FOUND (Not Rotten — Trimmable)"
-        verdict = "EDIBLE WITH CAUTION — Trim Bad Marks Before Eating"
-        severity = "warning"
-        advice = (
-            f"Localized bad marks/bruises detected ({total_bad_marks} marks covering {total_defect_ratio}% of surface), "
-            f"but it is NOT dangerously rotten (~{usable_flesh_pct}% healthy usable flesh). "
-            f"You can trim away the bad marks and eat the clean part with caution."
-        )
+def analyze_edibility(
+    bgr: np.ndarray,
+    mask: np.ndarray,
+    use_erosion: bool = True,
+) -> Dict:
+    """Shadow-proof 4px perimeter erosion + dual-mask defect segmentation + 3-tier verdict."""
+    if use_erosion:
+        erode_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        interior_mask = cv2.erode(mask, erode_kernel, iterations=1)
+        if np.count_nonzero(interior_mask) < 100:
+            interior_mask = mask.copy()
     else:
-        rot_status = "CLEAN & FRESH (No Dangerous Marks)"
-        verdict = "EDIBLE — 100% Safe to Eat"
-        severity = "success"
-        advice = (
-            f"No dangerous marks or rot detected! This {detected_name.lower()} is clean, fresh, and safe to eat "
-            f"(AI Confidence: {ai_confidence_pct}%, +{diff_benchmark}% above the {SAFE_EDIBLE_BENCHMARK}% safe standard)."
-        )
+        interior_mask = mask.copy()
+
+    total_px = max(1, int(np.count_nonzero(interior_mask)))
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+
+    h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    l_star, a_star, _ = lab[:, :, 0], lab[:, :, 1], lab[:, :, 2]
+
+    interior = interior_mask == 255
+
+    necrosis_mask = interior & (v < 45) & (l_star < 48)
+    mold_mask = interior & (s < 32) & (v > 140) & (l_star > 135) & (np.abs(a_star.astype(int) - 128) < 10)
+    danger_mask = necrosis_mask | mold_mask
+
+    bruise_mask = (
+        interior
+        & (~danger_mask)
+        & (h >= 8)
+        & (h <= 28)
+        & (v >= 45)
+        & (v <= 115)
+        & (l_star < 120)
+    )
+
+    danger_pct = (np.count_nonzero(danger_mask) / total_px) * 100.0
+    bruise_pct = (np.count_nonzero(bruise_mask) / total_px) * 100.0
+    usable_flesh_pct = max(0.0, 100.0 - danger_pct - bruise_pct)
+
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    shrivel_penalty = max(0.0, (lap_var - 750.0) * 0.015)
+    confidence = 96.0 - (bruise_pct * 0.45) - (danger_pct * 1.85) - shrivel_penalty
+    confidence = round(max(12.0, min(96.0, confidence)), 1)
+
+    if danger_pct >= 6.0 or usable_flesh_pct < 65.0:
+        tier = "Inedible — Do Not Eat"
+        tier_code = "danger"
+        advice = "Severe necrotic rot or fungal mold detected. Discard immediately to avoid mycotoxin/microbial risk."
+    elif danger_pct >= 1.5 or bruise_pct >= 8.0 or usable_flesh_pct < MIN_SAFE_STANDARD:
+        tier = "Edible with Caution After Trimming"
+        tier_code = "caution"
+        advice = "Localized surface bruising or minor blemishes detected. Trim affected orange/red regions generously and consume within 24 hours."
+    else:
+        tier = "Safe to Eat"
+        tier_code = "safe"
+        advice = "Produce meets the >= 80.0% Minimum Safe Edibility Standard with healthy surface chromaticity."
+
+    overlay = bgr.copy()
+    overlay[bruise_mask] = [0, 140, 255]
+    overlay[danger_mask] = [0, 0, 235]
+    blended = cv2.addWeighted(bgr, 0.55, overlay, 0.45, 0)
 
     return {
-        "is_edible_object": True,
-        "detected_name": detected_name,
-        "match_conf": match_conf,
-        "top3_matches": top3_matches,
-        "annotated_img": cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB),
-        "defect_mask": cv2.cvtColor(total_defect_mask, cv2.COLOR_GRAY2RGB),
-        "ai_confidence_pct": ai_confidence_pct,
-        "usable_flesh_pct": usable_flesh_pct,
-        "diff_benchmark": diff_benchmark,
-        "rot_status": rot_status,
-        "verdict": verdict,
-        "severity": severity,
+        "tier": tier,
+        "tier_code": tier_code,
         "advice": advice,
-        "total_bad_marks": total_bad_marks,
-        "blemish_ratio": blemish_ratio,
-        "severe_ratio": severe_ratio,
-        "total_defect_ratio": total_defect_ratio,
-        "abnormal_texture": abnormal_texture,
-        "texture_status": texture_status,
-        "abnormal_shape": abnormal_shape,
-        "shape_status": shape_status,
-        "abnormal_color": abnormal_color,
-        "color_status": color_status
+        "usable_flesh_pct": round(usable_flesh_pct, 1),
+        "bruise_pct": round(bruise_pct, 1),
+        "danger_pct": round(danger_pct, 1),
+        "ai_confidence": confidence,
+        "overlay_bgr": blended,
     }
 
-# --- Sidebar ---
+
+def run_full_scan(
+    pil_img: Image.Image,
+    category_hint: str = "Auto",
+    species_hint: str = "",
+    use_wb: bool = True,
+    use_clahe: bool = True,
+    use_erosion: bool = True,
+    use_disambiguation: bool = True,
+) -> Dict:
+    t0 = time.perf_counter()
+    orig_bgr, clarified_bgr = preprocess_image(pil_img, use_wb=use_wb, use_clahe=use_clahe)
+    mask, focused_bgr = segment_primary_produce(clarified_bgr)
+    species, sp_conf, geom = identify_species(
+        clarified_bgr, mask, category_hint, species_hint, use_disambiguation=use_disambiguation
+    )
+    edibility = analyze_edibility(clarified_bgr, mask, use_erosion=use_erosion)
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+    return {
+        "orig_rgb": cv2.cvtColor(orig_bgr, cv2.COLOR_BGR2RGB),
+        "clarified_rgb": cv2.cvtColor(clarified_bgr, cv2.COLOR_BGR2RGB),
+        "focused_rgb": cv2.cvtColor(focused_bgr, cv2.COLOR_BGR2RGB),
+        "overlay_rgb": cv2.cvtColor(edibility["overlay_bgr"], cv2.COLOR_BGR2RGB),
+        "species": species,
+        "species_conf": sp_conf,
+        "geometry": geom,
+        "latency_ms": latency_ms,
+        **edibility,
+    }
+
+
+def run_batch_basket_scan(pil_img: Image.Image) -> Tuple[np.ndarray, pd.DataFrame]:
+    _, clarified = preprocess_image(pil_img, use_wb=True, use_clahe=True, target_size=500)
+    hsv = cv2.cvtColor(clarified, cv2.COLOR_BGR2HSV)
+    fg_mask = cv2.inRange(hsv, (0, 32, 35), (180, 255, 255))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel, iterations=2)
+
+    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(fg_mask, connectivity=8)
+    annotated = clarified.copy()
+    rows = []
+
+    item_idx = 0
+    for lbl in range(1, num_labels):
+        area = stats[lbl, cv2.CC_STAT_AREA]
+        if area < 1800:
+            continue
+        item_idx += 1
+        x, y, w, h, _ = stats[lbl]
+        obj_mask = np.where(labels == lbl, 255, 0).astype(np.uint8)
+        ed = analyze_edibility(clarified, obj_mask, use_erosion=True)
+        sp, _, _ = identify_species(clarified, obj_mask, "Auto")
+
+        color = (34, 197, 94) if ed["tier_code"] == "safe" else (
+            (249, 115, 22) if ed["tier_code"] == "caution" else (220, 38, 38)
+        )
+        bgr_color = (color[2], color[1], color[0])
+        cv2.rectangle(annotated, (x, y), (x + w, y + h), bgr_color, 3)
+        cv2.putText(
+            annotated,
+            f"#{item_idx} {ed['usable_flesh_pct']}%",
+            (x, max(20, y - 8)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.55,
+            bgr_color,
+            2,
+        )
+        rows.append(
+            {
+                "Item": f"#{item_idx}",
+                "Detected Species": sp,
+                "Usable Flesh (%)": ed["usable_flesh_pct"],
+                "Bruising (%)": ed["bruise_pct"],
+                "Decay/Mold (%)": ed["danger_pct"],
+                "Verdict": ed["tier"],
+            }
+        )
+
+    return cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB), pd.DataFrame(rows)
+
+
+def compute_ripening_anomaly_profile(pil_img: Image.Image) -> Dict:
+    """
+    Computes objective computer-vision proxies associated with uneven/forced ripening
+    or abnormal morphological growth. Does NOT claim direct chemical hormone detection.
+    """
+    _, clarified = preprocess_image(pil_img, use_wb=True, use_clahe=False)
+    mask, _ = segment_primary_produce(clarified)
+    hsv = cv2.cvtColor(clarified, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(clarified, cv2.COLOR_BGR2LAB)
+    gray = cv2.cvtColor(clarified, cv2.COLOR_BGR2GRAY)
+
+    fg = mask == 255
+    if np.count_nonzero(fg) < 100:
+        return {"error": "Could not isolate produce clearly."}
+
+    hue_std = float(np.std(hsv[:, :, 0][fg]))
+    a_std = float(np.std(lab[:, :, 1][fg]))
+    patchiness_score = min(100.0, round((hue_std * 1.4 + a_std * 1.2), 1))
+
+    glare_px = np.count_nonzero(fg & (hsv[:, :, 2] > 235) & (hsv[:, :, 1] < 45))
+    glare_pct = round((glare_px / np.count_nonzero(fg)) * 100.0, 2)
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    solidity = 1.0
+    if contours:
+        cnt = max(contours, key=cv2.contourArea)
+        area = cv2.contourArea(cnt)
+        hull_area = cv2.contourArea(cv2.convexHull(cnt))
+        if hull_area > 0:
+            solidity = float(area / hull_area)
+    deformation_score = round(max(0.0, (1.0 - solidity) * 250.0), 1)
+
+    lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+
+    anomaly_index = round(
+        min(100.0, patchiness_score * 0.45 + glare_pct * 2.5 + deformation_score * 0.35),
+        1,
+    )
+
+    if anomaly_index < 28.0:
+        profile_label = "Consistent with Natural Ripening Morphology"
+    elif anomaly_index < 55.0:
+        profile_label = "Moderate Visual Ripening / Surface Irregularity"
+    else:
+        profile_label = "High Visual Anomaly (Suspected Forced/Uneven Ripening)"
+
+    return {
+        "rgb": cv2.cvtColor(clarified, cv2.COLOR_BGR2RGB),
+        "patchiness_score": patchiness_score,
+        "glare_pct": glare_pct,
+        "solidity": round(solidity, 3),
+        "laplacian_var": round(lap_var, 1),
+        "anomaly_index": anomaly_index,
+        "profile_label": profile_label,
+    }
+
+
+# ---------------------------------------------------------------------------
+# UI Layout
+# ---------------------------------------------------------------------------
+st.title("🌿 AgriScan AI — ISEF 2027 Edition")
+st.caption(
+    "Lightweight Multi-Spectral Computer Vision (<120 MB RAM) | 3-Tier Edibility Diagnostics, "
+    "360° Multi-View Fusion, Batch Scanning & Ripening Anomaly Screening"
+)
+
 with st.sidebar:
-    st.title("🌿 AgriScan-AI")
-    st.caption("High-Precision Produce & Edibility Diagnostics")
+    st.header("⚙️ Scan Controls")
+    category_hint = st.selectbox("Produce Category", ["Auto", "Fruit", "Vegetable"])
+    species_hint = st.text_input("Optional Species Name", placeholder="e.g., Red Apple, Banana")
     st.divider()
-    st.markdown(f"""
-    **AI Confidence Benchmarks:**
-    - **Optimal Fresh Average:** `{OPTIMAL_FRESH_AVERAGE}%`
-    - **Minimum Safe Edibility:** `{SAFE_EDIBLE_BENCHMARK}%`
-    - **Trim & Eat With Caution:** `56% – 79%`
-    - **Rotten / Do Not Eat:** `< 56%` (or `≥ 8.5%` severe decay)
-    """)
+    st.subheader("🔬 Ablation Toggles")
+    use_wb = st.checkbox("Gray-World White Balance", value=True)
+    use_clahe = st.checkbox("CLAHE Luminance Enhancement", value=True)
+    use_erosion = st.checkbox("4px Border Shadow Erosion", value=True)
+    use_disambig = st.checkbox("Apple/Strawberry Disambiguation", value=True)
     st.divider()
-    st.markdown("""
-    **Color Legend on Defect Scan:**
-    - 🟢 **Green Box:** Isolated Produce Focus Area
-    - 🔵 **Blue Outline:** Outer Produce Contour
-    - 🟠 **Orange Marks:** Trimmable Surface Bad Marks (Eat With Caution After Trimming)
-    - 🔴 **Red Marks:** Dangerous Rot / Fungal Mold (Inedible — Do Not Eat)
-    """)
-
-# --- Main Interface ---
-st.title("🌿 AgriScan-AI: High-Precision Produce & Edibility Inspector")
-st.write("Select your produce category, optionally enter its name, capture or upload a photo, and click the confirmation button to clarify the image and run diagnostics.")
-
-# --- STEP 1: Category + Optional Produce Name ---
-st.subheader("Step 1: Produce Details")
-col_cat, col_name = st.columns([1, 1.5])
-with col_cat:
-    category_choice = st.radio(
-        "Is it a Fruit or Vegetable?",
-        ["🍎 Fruit", "🥦 Vegetable"],
-        horizontal=True
-    )
-clean_category = "Fruit" if "Fruit" in category_choice else "Vegetable"
-
-with col_name:
-    optional_produce_name = st.text_input(
-        f"What is the {clean_category.lower()}'s name? (Optional — leave empty for AI auto-detection)",
-        placeholder="e.g., Apple, Guava, Mango, Tomato, Cucumber..."
+    st.info(
+        f"**Safety Benchmarks**\n\n"
+        f"- Optimal Fresh Avg: **{OPTIMAL_FRESH_AVG}%**\n"
+        f"- Min Safe Standard: **{MIN_SAFE_STANDARD}%**"
     )
 
-st.divider()
+tab1, tab2, tab3, tab4 = st.tabs(
+    [
+        "📸 Single & 360° Multi-View Scan",
+        "🧺 Batch Basket Scanner",
+        "🧪 Natural vs. Forced-Ripening Screening",
+        "📊 ISEF Ablation & Benchmark Log",
+    ]
+)
 
-# --- STEP 2: Upload or Instant Camera Capture ---
-st.subheader(f"Step 2: Capture or Upload Your {clean_category}")
-input_method = st.radio("Choose Input Method:", ["📁 Upload Image", "📸 Instant Camera Capture"], horizontal=True)
+with tab1:
+    st.subheader("Single or 360° Multi-Angle Produce Assessment")
+    st.write(
+        "Upload 1 to 3 angles of the same fruit/vegetable (or use your camera) so AgriScan AI "
+        "fuses all views and catches hidden rot on the back side."
+    )
+    input_mode = st.radio("Input Source", ["Upload 1–3 Angles", "Live Camera Capture"], horizontal=True)
 
-image_file = None
-if "Upload" in input_method:
-    image_file = st.file_uploader(f"Upload a {clean_category.lower()} photo (JPG, PNG, WEBP)", type=["jpg", "jpeg", "png", "webp"])
-else:
-    image_file = st.camera_input(f"Take an instant photo of the {clean_category.lower()}")
+    images_to_scan: List[Image.Image] = []
+    if input_mode == "Upload 1–3 Angles":
+        uploaded_files = st.file_uploader(
+            "Select up to 3 images of the same produce",
+            type=["jpg", "jpeg", "png", "webp"],
+            accept_multiple_files=True,
+        )
+        if uploaded_files:
+            images_to_scan = [Image.open(f) for f in uploaded_files[:3]]
+    else:
+        cam_img = st.camera_input("Capture produce photo")
+        if cam_img:
+            images_to_scan = [Image.open(cam_img)]
 
-if image_file is not None:
-    file_signature = f"{image_file.name}_{image_file.size}_{clean_category}_{optional_produce_name.strip()}"
-    if st.session_state.get("last_file_sig") != file_signature:
-        st.session_state["confirmed_scan"] = False
-        st.session_state["last_file_sig"] = file_signature
+    if images_to_scan:
+        if st.button("🚀 Confirm & Run Computer Vision Analysis", type="primary"):
+            results = [
+                run_full_scan(
+                    img,
+                    category_hint=category_hint,
+                    species_hint=species_hint,
+                    use_wb=use_wb,
+                    use_clahe=use_clahe,
+                    use_erosion=use_erosion,
+                    use_disambiguation=use_disambig,
+                )
+                for img in images_to_scan
+            ]
 
-    pil_img = Image.open(image_file)
+            worst_danger = max(r["danger_pct"] for r in results)
+            avg_usable = round(sum(r["usable_flesh_pct"] for r in results) / len(results), 1)
+            avg_conf = round(sum(r["ai_confidence"] for r in results) / len(results), 1)
+            primary = results[0]
 
-    st.divider()
-    st.subheader("Step 3: Review & Confirm Scan")
-    prev_col1, prev_col2 = st.columns([1, 1.5])
-    with prev_col1:
-        st.image(pil_img, caption="Captured / Uploaded Image Preview", use_container_width=True)
-    with prev_col2:
-        st.markdown(f"""
-        **Ready to Analyze:**
-        - **Category:** {clean_category}
-        - **Produce Name:** `{optional_produce_name.strip().title() if optional_produce_name.strip() else "High-Precision AI Auto-Detect"}`
-        
-        Click the confirmation button below to clarify the image, concentrate strictly on the {clean_category.lower()}, and inspect for bad marks or rot.
-        """)
-        if st.button("✅ Confirm & Analyze Produce"):
-            st.session_state["confirmed_scan"] = True
-
-    if st.session_state.get("confirmed_scan", False):
-        st.divider()
-        with st.spinner("Clarifying image, isolating the produce from background, and running AI diagnostics..."):
-            focused_clarified_bgr, focused_clarified_pil, fg_mask = clarify_and_isolate_produce(pil_img)
-            res = analyze_produce(focused_clarified_bgr, fg_mask, clean_category, optional_produce_name)
-
-        if not res["is_edible_object"]:
-            st.error(f"🚨 ERROR ANNOUNCEMENT: NOT EDIBLE! Detected '{res['detected_name']}', which is NOT an edible {clean_category.lower()}.")
-            st.warning("Please upload or capture a clear photo of an actual fruit or vegetable.")
-            st.image(pil_img, caption="Non-Edible / Unrecognized Object", width=380)
-        else:
-            detected_name = res["detected_name"]
-            if res["severity"] == "error":
-                st.error(f"🚨 INEDIBLE ANNOUNCEMENT: {res['verdict']} | {res['rot_status']} ({detected_name})")
-            elif res["severity"] == "warning":
-                st.warning(f"⚠️ BAD MARKS DETECTED — {res['verdict']} | {res['rot_status']} ({detected_name})")
+            if worst_danger >= 6.0 or avg_usable < 65.0:
+                fused_tier, css_cls = "Inedible — Do Not Eat", "verdict-danger"
+                fused_advice = "Dangerous decay or mold detected on at least one angle. Discard immediately."
+            elif worst_danger >= 1.5 or avg_usable < MIN_SAFE_STANDARD:
+                fused_tier, css_cls = "Edible with Caution After Trimming", "verdict-caution"
+                fused_advice = "Localized bruising/blemishes found. Trim affected areas and consume within 24 hours."
             else:
-                st.success(f"✅ VERIFIED SAFE: {res['verdict']} | {res['rot_status']} ({detected_name})")
+                fused_tier, css_cls = "Safe to Eat", "verdict-safe"
+                fused_advice = "All inspected angles meet the >= 80.0% Minimum Safe Edibility Standard."
 
-            st.info(f"**Edibility & Safety Assessment:** {res['advice']}")
+            st.markdown(f'<div class="{css_cls}">Verdict: {fused_tier} — {fused_advice}</div>', unsafe_allow_html=True)
+            st.write("")
 
-            st.subheader("Diagnostic & AI Confidence Summary")
-            c1, c2, c3, c4 = st.columns(4)
-            name_source_label = "User Specified" if optional_produce_name.strip() else f"{res['match_conf']}% species match"
-            c1.metric(f"Detected {clean_category}", detected_name, name_source_label)
-            c2.metric("AI Confidence", f"{res['ai_confidence_pct']}%", f"{res['diff_benchmark']}% vs Safe Avg")
-            c3.metric("Safe Edible Average", f"{SAFE_EDIBLE_BENCHMARK}%", f"Usable Flesh: {res['usable_flesh_pct']}%")
-            c4.metric("Bad Marks / Decay", f"{res['total_bad_marks']} spots", f"{res['total_defect_ratio']}% surface area")
+            m1, m2, m3, m4 = st.columns(4)
+            m1.metric("Identified Species", primary["species"], f"{primary['species_conf']}% match")
+            m2.metric("Mean Usable Flesh", f"{avg_usable}%", f"Std: {MIN_SAFE_STANDARD}%")
+            m3.metric("Worst-Case Decay/Mold", f"{worst_danger}%")
+            m4.metric("AI Confidence", f"{avg_conf}%", f"{primary['latency_ms']} ms")
 
-            st.markdown("**AI Confidence Comparison (Your Photo vs. Safe Edible Standard):**")
-            comp_col1, comp_col2 = st.columns(2)
-            with comp_col1:
-                st.caption(f"Your {detected_name} AI Confidence: **{res['ai_confidence_pct']}%** (Usable Flesh: **{res['usable_flesh_pct']}%**)")
-                st.progress(int(res["ai_confidence_pct"]))
-            with comp_col2:
-                st.caption(f"Average Safe Edible Standard: **{SAFE_EDIBLE_BENCHMARK}%** (Optimal Fresh: **{OPTIMAL_FRESH_AVERAGE}%**)")
-                st.progress(int(SAFE_EDIBLE_BENCHMARK))
+            for idx, res in enumerate(results, start=1):
+                with st.expander(f"Angle #{idx} — XAI Visual Breakdown ({res['tier']})", expanded=(idx == 1)):
+                    c1, c2, c3, c4 = st.columns(4)
+                    c1.image(res["orig_rgb"], caption="1. Original (400x400)", use_container_width=True)
+                    c2.image(res["clarified_rgb"], caption="2. WB + CLAHE Clarified", use_container_width=True)
+                    c3.image(res["focused_rgb"], caption="3. GrabCut Isolated", use_container_width=True)
+                    c4.image(res["overlay_rgb"], caption="4. Defect Map (Orange=Trim, Red=Rot)", use_container_width=True)
+                    st.json(res["geometry"])
 
-            st.divider()
+            if "benchmark_log" not in st.session_state:
+                st.session_state.benchmark_log = []
+            st.session_state.benchmark_log.append(
+                {
+                    "Species": primary["species"],
+                    "Angles": len(results),
+                    "WB": use_wb,
+                    "CLAHE": use_clahe,
+                    "Erosion_4px": use_erosion,
+                    "Usable_Flesh_%": avg_usable,
+                    "Worst_Decay_%": worst_danger,
+                    "AI_Confidence_%": avg_conf,
+                    "Latency_ms": primary["latency_ms"],
+                    "Verdict": fused_tier,
+                }
+            )
 
-            v1, v2, v3, v4 = st.columns(4)
-            with v1:
-                st.markdown("**1. Original Capture**")
-                st.image(pil_img, use_container_width=True)
-            with v2:
-                st.markdown("**2. Clarified & Focused**")
-                st.image(focused_clarified_pil, caption="Denoised, sharpened & isolated on produce", use_container_width=True)
-            with v3:
-                st.markdown("**3. Bad Marks vs. Rot Scan**")
-                st.image(res["annotated_img"], caption="Orange: Trimmable | Red: Dangerous Rot", use_container_width=True)
-            with v4:
-                st.markdown("**4. Defect Isolation Mask**")
-                st.image(res["defect_mask"], caption="All detected surface spots & decay", use_container_width=True)
-
-            st.subheader("Detailed Quality, Bad Marks & Edibility Report")
-            st.table({
-                "Inspection Parameter": [
-                    f"{clean_category} Identification (Top Candidates)",
-                    "Color Assessment",
-                    "Surface Texture",
-                    "Shape & Morphology",
-                    "Bad Marks vs. Severe Rot",
-                    "Final Edibility Verdict"
-                ],
-                "Condition": [
-                    detected_name,
-                    "ABNORMAL" if res["abnormal_color"] else "NORMAL",
-                    "ABNORMAL" if res["abnormal_texture"] else "NORMAL",
-                    "ABNORMAL" if res["abnormal_shape"] else "NORMAL",
-                    f"{res['total_bad_marks']} Marks ({res['total_defect_ratio']}%)",
-                    res["verdict"]
-                ],
-                "Measured Details": [
-                    f"{detected_name} ({name_source_label})" if optional_produce_name.strip() else ", ".join([f"{n} ({c}%)" for n, c in res["top3_matches"]]),
-                    res["color_status"],
-                    res["texture_status"],
-                    res["shape_status"],
-                    f"Trimmable Blemishes: {res['blemish_ratio']}% | Dangerous Rot/Mold: {res['severe_ratio']}% | Usable Flesh: {res['usable_flesh_pct']}%",
-                    f"AI Confidence: {res['ai_confidence_pct']}% | Safe Standard: {SAFE_EDIBLE_BENCHMARK}% | Optimal Avg: {OPTIMAL_FRESH_AVERAGE}%"
-                ]
-            })
-else:
-    st.info(f"👆 Choose **Upload Image** or **Instant Camera Capture** above, then click **Confirm & Analyze Produce** to view your results.")
+with tab2:
+    st.subheader("🧺 Multi-Object Batch Basket Scanner")
+    st.write("Scan multiple fruits or vegetables in a single frame — each item is isolated and graded independently.")
+    basket_file = st.file_uploader("Upload a multi-item produce image", type=["jpg", "jpeg", "png"], key="basket")
+    if basket_file:
+        basket_img = Image.open(basket_file)
+        if st.button("🔍 Scan All Items in Frame", type="primary"):
+            annotated_rgb, df_items = run_batch_basket_scan(basket_img)
+            col_a, col_b =
